@@ -1,14 +1,28 @@
-// Claudeに制作してもらったお手本のthpracを教科書代わりに使ってコメントで解説を書いている
-// まだ理解が完全ではなく、人間に読み辛いところもあるので少しずつ修正中
+// ※ Claudeに制作してもらったお手本のthpracを教科書代わりに使ってコメントで解説を書いている
+// ※ まだ理解が完全ではなく、人間に読み辛いところもあるので少しずつ修正中
+//  前提 32bitのレジスタ知識
+//  用途固定：アドレスが入る
+//  Eip  次の命令のアドレス
+//  Esp  一時的な値を保存しているスタックのアドレス
+//  なんでも入る：関数が戻ってきたときに別の値になっている
+//  eax  計算途中の値、関数の戻り値はここに入れて返す
+//  ecx  計算途中の値、this を渡す際や繰り返しの回数に使う
+//  edx  計算途中の値、eax の補助（掛け算・割り算の上半分や余り）
+//  なんでも入る：呼ばれた側が使う場合はスタックに避難してから使い、戻る前に元の値に戻す
+//  ebx  関数をまたいで持っておきたい値
+//  esi  関数をまたいで持っておきたい値、コピーの「元」の番地によく使う
+//  edi  関数をまたいで持っておきたい値、コピーの「先」の番地によく使う
+//  ebp  その関数のスタックの「基準の位置」を覚えるのに使うことが多い
+//  eflags 直前の比較や計算結果
 
-// thprac の花映塚用ファイル、本家にストーリーモードの練習メニューやタブによるミス数表示などを足している
+// thprac の花映塚用ファイル、本家にストーリーモードの開始時メニューやタブによるミス数表示などを足している
 // 慣例には基づきつつ、C++ Core Guidelines やベストプラクティスを参考に出来る限りモダンな書き方にしている
 // https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines
 // hitbox と付く cpp ファイルは判定表示機能があるが、本家プルリク用の勉強材料にするのはこちら
 //
 // ■ thprac の概要
 //   ゲームの決まったアドレスに「フック」を掛け、ゲームがその命令まで来たときにこちらの関数を呼ばせる
-//   練習メニューで選んだ値をステージが始まる所でゲームのメモリへ書く
+//   開始時メニューで選んだ値をステージが始まる所でゲームのメモリへ書く
 //   通し中は無敵などのスイッチに従ってゲームの処理の一部を飛ばす
 //
 // ■ プログラムの大まかな順番
@@ -16,23 +30,23 @@
 //   ├─ ゲームの中の構造体       ゲームのメモリの並びに名前を付ける
 //   ├─ アドレス                 ゲームの変数・関数・フックを掛ける場所
 //   ├─ ゲームの情報             ランク、CPU レベル、相手の表（ゲームが自分で選ぶ値）
-//   ├─ 設定と状態               練習メニューが決めた値（thPracParam）と、通しの状態（thRun）
+//   ├─ 設定と状態               開始時メニューが決めた値（thPracParam）と、通しの状態（thRun）
 //   ├─ 設定を当てる             その値をゲームのメモリへ書く
 //   ├─ 通し中のスイッチ         無敵などのオンオフするもの（thSwitches）
-//   ├─ 開始時メニューのウィンドウ
+//   ├─ 練習時メニューのウィンドウ
 //   ├─ 練習中だけ掛けるフック
 //   ├─ Backspace メニュー
-//   ├─ 練習メニュー
+//   ├─ 開始時メニュー
 //   ├─ リプレイ、詳細設定のウィンドウ、トラッカー、リトライ
 //   ├─ 常時掛けておくフック     中身の関数、フックの並び
 //   └─ 起動時に掛けるフック
 //
 // ■ 処理フロー
-//   処理順で追うときは最終行の TH09Init から上へ読む
+//   処理順で追うときは最終行の TH09InitReal から上へ読む
 //   C++ は使う前に定義が要るので処理よりも定義が先に書かれている
-//     起動                TH09Init が THInitHook を掛ける
+//     起動                TH09InitReal が THInitHook を掛ける
 //     最初の画面          THGuiCreate がウィンドウを作り、THMainHook を掛ける
-//     メニューで決定      PracticeMenuConfirm（1 回目で練習メニューを開き、2 回目で armed を立てる）
+//     メニューで決定      PracticeMenuConfirm（1 回目で開始時メニューを開き、2 回目で armed を立てる）
 //     ステージの前        PracticeStageSet が、難易度・ステージ・ラウンドを上書きする
 //     ステージの組み立て  THGameInit が PracticeGameSet を呼び、練習中だけのフックを掛ける
 //     毎フレーム          THUpdate がウィンドウの更新と、ポーズ中の R による高速リトライを司る
@@ -59,14 +73,14 @@
 //
 // ■ 本家との違い
 //   本家にあるもの:
-//      開始時メニューのウィンドウ（TH09Tools）、練習中だけ掛けるフック、練習メニュー、詳細設定のウィンドウ
+//      練習時メニューのウィンドウ（TH09Tools）、練習中だけ掛けるフック、開始時メニュー、詳細設定のウィンドウ
 //   動きが本家と違うもの:
-//   - 練習メニュー。本家は Match のマップ選択で「モード」を選ぶ欄が 1 つあるだけ
+//   - 開始時メニュー。本家は Match のマップ選択で「モード」を選ぶ欄が 1 つあるだけ
 //     このバージョンは Story と Extra のキャラ選択でも開き、難易度・ステージ・ラウンド・ランク・自機の値などを選べる
-//   - ランクとその上限は 1〜22、ランクが上がる間隔は 1 以上に収める（RankInRange）、本家は花映塚ツールの欄に範囲が無い
+//   - ランクとその上限は 1〜22、ランクが上がる間隔は 1 以上に収める（RankInRange）、本家は練習時メニューの欄に範囲が無い
 //     間隔が 0 だとゲームが 0 で割り、ランクが 25 以上になるとキャラの Ex 発動のループが終わらない
-//   - Match で再戦を選んでも練習メニューの設定と Backspace メニューのスイッチが次の試合へ続く（RunState の rematch）
-//     本家の再戦はマップ選択を通らないので花映塚ツールが使えなくなる
+//   - Match で再戦を選んでも開始時メニューの設定と Backspace メニューのスイッチが次の試合へ続く（RunState の rematch）
+//     本家の再戦はマップ選択を通らないので練習時メニューが使えなくなる
 //   - 長い試合のリプレイを保存すると落ちる不具合は原因から直した（th09_replay_save_estimate_fix）
 //     本家の見積もりの余裕を広げるパッチ（th09_replay_save_crash_fix。0x420c92）は外した
 //   本家に無いもの:
@@ -95,7 +109,7 @@
 //      必ずあるものはポインタではなく参照で受け取る
 //      8 バイト以下の小さな値（int、ポインタ 2 つぶんまでの構造体）は値で渡し、それより大きいものは const の参照で渡す
 //   - 条件（ES.87）:
-//      bool とポインタはそのまま書き（if (player)）、整数は比べる相手を書く（if (hp != untouched)）
+//      bool とポインタはそのまま書き（if (player)）、整数は比べる相手を書く（if (round_life != untouched)）
 //      ポインタから bool の値を作る所だけは「!= nullptr」と書く
 //   - 整数の型:
 //      ゲームのメモリにある値は int32_t のように幅の決まった型で持つ
@@ -122,7 +136,7 @@
 //   - mode という名前が付くものは 3 つ、どれも別々:
 //       GameMode          ゲームのモード（Story / Extra / Match）
 //       cpu_dodge_mode    CPU の避け方
-//       thPracParam.mode  練習メニューを使うか。JSON のキーなので、名前を変えられない
+//       thPracParam.mode  開始時メニューを使うか。JSON のキーなので、名前を変えられない
 //
 // 規則どおりにできなかったところ（thprac の枠組みが決めているもの）:
 //   - EHOOK_DY / PATCH_ST / HOOKSET_DEFINE / SINGLETON / GetJsonValue などのマクロ（ES.30）
@@ -139,7 +153,6 @@
 #include <cstddef>
 #include <cstdio>
 
-namespace THPrac {
 namespace TH09 {
 namespace {
     // ------------------------------------------------------------------------------------
@@ -213,7 +226,7 @@ namespace {
     // ゲームの中の構造体
     //
     // 構造体でくくって使うメンバーにだけ名前を付け、アドレスの隙間は Gap を使って埋める
-    // 本家の「*(int32_t*)(pl + 0xa8)」を「player->health」にするための仕組み
+    // 本家の「*(int32_t*)(pl + 0xa8)」を「player->round_life」にするための仕組み
     // メンバーの位置は static_assert(offsetof(…)) がビルド時に検証するため、Gap の長さを間違えるとビルドが通らないようになっている
     // Gap の名前はその隙間が始まる位置（16 進）で付けている
     //
@@ -231,11 +244,15 @@ namespace {
 
     // static_assertはビルド中の検証用ワード、なんでも示せるポインタが4バイト(32bit)かを検証して間違っていたら止める。
     // このファイルは 32 ビットのビルドにしか入らず（本家では thprac32.vcxproj）、
-    // 64 ビットでビルドすれば SoundCallFrame の offsetof の検査がビルドを止めるのでコメントアウトした
+    // 64 ビットでビルドすれば SoundCall の offsetof の検査がビルドを止めるのでコメントアウトした
     // static_assert(sizeof(void*) == 4, "TH09 は 32 ビット。構造体の中のポインタは 4 バイトで数えている");
 
     // 使わない領域を埋める型、Gap<0x08> は 8 バイトぶん（std::array<std::byte, 8> の別名）
     // 標準ライブラリのarrayコンテナで、size_t型のテンプレート引数, Sizeで飛ばしたいbyteという箱を個数で指定している
+    // ゲームで定義されている情報をthprac上で定義するためのこと
+    // 構造体でGapを使うのはゲームと構造体のバイトの並びを揃えることで、教科書の見たい所だけ切り取った紙を上から重ねているような状態
+    //（マーカーの逆）
+    // 別作品ではchar(1byte)で埋めているが、こちらはstd::arrayで配列を作り、中身をbyte(1byte)として要らない分つなげて空白を作っている
     template <size_t Size>
     using Gap = std::array<std::byte, Size>;
 
@@ -265,7 +282,7 @@ namespace {
         Gap<0x04> gap_9c;
         int32_t card_level;
         int32_t boss_level;
-        int32_t health;
+        int32_t round_life;
         Gap<0x302d8> gap_ac;
         // ショットを押し続けて溜めた量
         float charge;
@@ -280,14 +297,13 @@ namespace {
     static_assert(offsetof(Player, cpu_dodge_mode) == 0x98);
     static_assert(offsetof(Player, card_level) == 0xa0);
     static_assert(offsetof(Player, boss_level) == 0xa4);
-    static_assert(offsetof(Player, health) == 0xa8);
+    static_assert(offsetof(Player, round_life) == 0xa8);
     static_assert(offsetof(Player, charge) == 0x30384);
     static_assert(offsetof(Player, gauge) == 0x30388);
 
-    // Playerがラウンド中に持ちうる値の範囲、開始時メニューや練習メニューもここから使う
-    // Round_lifeも選択肢
-    constexpr int32_t health_min = 1;
-    constexpr int32_t health_max = 10;
+    // Playerがラウンド中に持ちうる値の範囲、練習時メニューや開始時メニューもここから使う
+    constexpr int32_t round_life_min = 1;
+    constexpr int32_t round_life_max = 10;
     // カードアタックレベルとボスアタックレベルの共通値
     constexpr int32_t level_min = 1;
     constexpr int32_t level_max = 16;
@@ -356,61 +372,54 @@ namespace {
         standstill = 3,
     };
 
-    // 残り体力から表（CpuTimerRow）の何列目を使うか決める（残機の経路はここでは見ていない）
-    // タイマーと比べる秒数は残り体力で変わる、ゲームと同じように下の CpuTimerRow に 3 列ずつ入れている
-    constexpr size_t health_column_full = 0;
-    constexpr size_t health_column_middle = 1;
-    constexpr size_t health_column_last = 2;
-    constexpr size_t health_column_count = health_column_last + 1;
-    constexpr size_t HealthColumn(int32_t health) noexcept
+    // 残りライフから表（CpuTimerRow）の何列目を使うか決める（残機の経路はここでは見ていない）
+    // タイマーと比べる秒数は残りライフで変わる、ゲームと同じように下の CpuTimerRow に 3 列ずつ入れている
+    constexpr size_t round_life_column_full = 0;
+    constexpr size_t round_life_column_middle = 1;
+    constexpr size_t round_life_column_last = 2;
+    constexpr size_t round_life_column_count = round_life_column_last + 1;
+    constexpr size_t RoundLifeColumn(int32_t round_life) noexcept
     {
-        if (health >= health_max)
-            return health_column_full;
-        if (health <= health_min)
-            return health_column_last;
-        return health_column_middle;
+        if (round_life >= round_life_max)
+            return round_life_column_full;
+        if (round_life <= round_life_min)
+            return round_life_column_last;
+        return round_life_column_middle;
     }
 
-    // CPU の表の 1 行、CPU レベルごとに 0x1c バイトで中身は秒数（整数）
-    // 前の 3 つが「詰みクイック」、次の 3 つが「詰み被弾」のタイマーと比べる値で、残り体力の列ごとに 1 つずつある
-    // 0x41ea94 がこの値を 60 倍（imul）して読んでいるので、単位は frame ではなく秒だと分かる
-    //   const CpuTimerRow& row = game::cpu_timers[*game::cpu_level[side]];   そのサイドの CPU レベルの行
-    //   row.quick_seconds[HealthColumn(health)]                              その体力の列の秒数
-    // 場所: exe の中の表（game::cpu_timers）
-    //       同じ形の行が CPU レベルの数だけ並ぶので、1 行ぶんを構造体にして GameTable で並べる
+    // CPU の表の 1 行は CPU レベルごとに 0x1c バイトで中身は秒数（int）
+    // 残りライフの列ごとに前の 3 つが「詰みクイック」、次の 3 つが「詰み被弾」のタイマーと比べる値、最後に底上げダメージが入っている
+    // 同じ形の行が CPU レベルの数だけ並ぶので 1 行ぶんを構造体にして GameTable で並べている
+    //   そのサイドの CPU レベルの行：  const CpuTimerRow& row = game::cpu_timers[*game::cpu_level[side]];   
+    //   そのライフの列の秒数：         row.quick_seconds[RoundLifeColumn(round_life)]                              
     struct CpuTimerRow {
-        std::array<int32_t, health_column_count> quick_seconds;
-        std::array<int32_t, health_column_count> take_hit_seconds;
-        // ※ game::cpu_timers[*game::cpu_level[side]]
+        std::array<int32_t, round_life_column_count> quick_seconds;
+        std::array<int32_t, round_life_column_count> take_hit_seconds;
 
-        // CPU が被弾するたびに上乗せされるダメージ（底上げ）
-        // 0x404b8f が毎 tick 読み、0x4a7e4c へコピーする
-        // このファイルでは読まないので Gap にしてある
-        // int32_t extra_damage;
-        Gap<0x04> gap_18;
+        // 低レベル CPU の底上げダメージ
+        // このファイルでは現状使わないが、一行の長さが分からないとインデックスから綺麗に次の行へ飛べないので置いている
+        int32_t extra_damage;
         NON_COPYABLE(CpuTimerRow);
     };
     static_assert(offsetof(CpuTimerRow, take_hit_seconds) == 0x0c);
+    static_assert(offsetof(CpuTimerRow, extra_damage) == 0x18);
     static_assert(sizeof(CpuTimerRow) == 0x1c);
 
-    // 数えられていないタイマーの値、ゲームが 0x4014dc で書く
-    // 隣リポの記録（49,305,433 tick）で 4 本のタイマーを数えると、負の値はこれ 1 種類だけだった
+    // 数えられていない間のタイマーの値、揺らぎはなく一定
     constexpr int32_t cpu_timer_idle = -999999;
 
     // ---- 試合の進み ----
 
-    // 0x4a7ea8 に入っているモード
-    // 「: int32_t」は、ゲームのメモリにある値と同じ大きさ（4 バイト）で持つという指定
+    // ゲームモード
+    // GameModeという型の基底型はint32_t型です（4バイトごとで並んでいます）と宣言している
     enum class GameMode : int32_t {
         story = 0,
         extra = 1,
         match = 2,
     };
-    // ※ GameModeという型の基底はint32_t型ですと明言している
 
-    // 0x4a7eac に入っている難易度
-    // Extra は 2 つ目のモードであると同時に、5 つ目の難易度でもある
-    // キャラ選択がこの 2 つを見分けているのは 0x4254f2
+    // 難易度
+    // Extra は 5 つ目の難易度だが、同時に 2 つ目のモードを指す
     enum class Difficulty : int32_t {
         easy = 0,
         normal = 1,
@@ -420,137 +429,139 @@ namespace {
     };
     constexpr int32_t difficulty_count = 5;
 
-    // 難易度を数として使うのは、次の 3 つの関数を通すときだけ
+    // 難易度を数として使うのは下記 3 つの関数のみ
     //
-    // 難易度から数へ（DifficultyToIndex(Difficulty::lunatic) は 3）
-    // ゲームの表の何番目か、一覧の何番目か、JSON に書く値は、どれもこの数
+    // 難易度から数への変換
+    // ゲームの表の何番目で一覧の何番目か、JSON に書く値はどれもこの数を用いる
+    // 使用例： const int32_t row = story_cpu_level_columns * (stage + stages_per_difficulty * DifficultyToIndex(difficulty));
+    //         lunatic 9面ではstory_cpu_level_columns = 5, stages_per_difficulty = 9 なので 5*(8+9*3)=175番目が行の先頭
+    //         ここから0~4のうちどれかをラウンド数や突入時残機で使い分けて読む
     constexpr int32_t DifficultyToIndex(Difficulty difficulty) noexcept
     {
         return static_cast<int32_t>(difficulty);
     }
-    // ※ 使い方： row = 5 * (stage + 9 * DifficultyToIndex(difficulty));
-    // ※ ここから実行時にstage, difficultyが埋まり、数字が返ってくる
 
-    // 数から難易度へ（DifficultyFromIndex(3) は Difficulty::lunatic）
-    // ゲームが持っている数（オプション画面の値、一覧で選ばれた番号）に使う
-    // 範囲はチェックしない
+    // 数から難易度への変換
+    // ゲームが持っている数（オプション画面の値や一覧で選ばれた番号）に対して使う
+    // 使用例： mDifficulty = DifficultyFromIndex(*game::menu_difficulty);
+    //         *game::menu_difficulty が 3 なら lunatic と返ってくる
+    //          bool型のようなもので、easy=0/normal=1/…はfalse=0/true=1とやってることは近い
     constexpr Difficulty DifficultyFromIndex(int32_t index) noexcept
     {
         return static_cast<Difficulty>(index);
     }
-    // ※ Difficulty型の戻り値を宣言しており、渡す引数はint32_t型でDifficultyFromIndex(3)と渡すとDifficulty::lunaticが返ってくる
-    // ※ Difficulty型というのはbool型のようなもので、easy=0/normal=1はfalse=0/true=1とやってることは近い
 
-    // 数から難易度へ、外から来た数（リプレイの JSON）に使う
-    // 0 から 4 でなければ空（std::nullopt）を返す
-    // 下の static_assert は、この関数の結果をビルド時に検証している
+    // 数から難易度への変換（外からくるリプレイの JSON用 ）
+    // 基本はDifficultyFromIndexと同じだが、想定外の数値を想定して 0 から 4 でなければ空（std::nullopt）を返す
     constexpr std::optional<Difficulty> ToDifficulty(int32_t value) noexcept
     {
         if (value < 0 || value >= difficulty_count)
             return std::nullopt;
         return static_cast<Difficulty>(value);
     }
+    // static_assertであとから誰かが書き換えた際に変な関数の書き方をしていないかを検証している
     static_assert(ToDifficulty(4) == Difficulty::extra);
     static_assert(!ToDifficulty(5) && !ToDifficulty(-1));
-    // ※ やっていることはDifficultyFromIndexと同じ、ただしリプレイ内の値がifを満たさないならnullopt(ptrのoptional版)を返すという違いがある
-    // ※ static_assertであとから誰かが書き換えた際に変な関数の書き方をしていないかを検証している
 
-    // 対戦相手の表の 1 行
-    // 0x415ae1 からの処理が、stage が負の行に出会うまで歩く
-    // いまのステージの行すべてに重みを付けて 1 つを引き、もう会った相手は飛ばす
-    // だから「誰が出うるか」は決まっているが、「誰が出るか」は決まっていない
-    // 場所: exe の中の表、キャラごとの行の並びへのポインタ（game::rival_rows）からたどる
-    //       同じ形の行が並ぶので、1 行ぶんを構造体にする
+    // 対戦相手の表 1 行分の定義
+    // いまのステージの行の要素（キャラ）すべてに重みを付けて全要素から選出する（対戦済みの相手がいたら後ろのキャラに重みを足す）
+    // 出現キャラリストは固定だが出現キャラは固定ではない
+    // 同じ形の行が並ぶので、1 行ぶんを構造体にしている
     struct RivalRow {
         int16_t stage;
         Gap<0x02> gap_02;
         int16_t rival;
         Gap<0x08> gap_06;
-        // ゲームの抽選の重み（0x415b07 が読む）
-        // このファイルは抽選の結果を差し替えるだけでこの値は読まないので、Gap にしてある
-        // int16_t weight;
-        Gap<0x02> gap_0e;
+        // Story/Extraの各面でキャラを抽選する際の重み
+        // このプログラムでは使っていないが、表の全体像をわかりやすくするために宣言している
+        int16_t weight;
         NON_COPYABLE(RivalRow);
     };
     static_assert(offsetof(RivalRow, rival) == 0x04);
-    // static_assert(offsetof(RivalRow, weight) == 0x0e);
+    static_assert(offsetof(RivalRow, weight) == 0x0e);
     static_assert(sizeof(RivalRow) == 0x10);
 
     // ---- 画面とメニュー ----
 
     // メニュー画面のオブジェクト
-    // マップ選択とキャラ選択のフックも、リプレイの一覧も、このオブジェクトの上で動く
-    // 場所: ゲームが確保する物、ポインタ（game::main_menu）か、フックの中では esi（this）からたどる
-    constexpr size_t rep_slot_count = 50;
-    constexpr size_t rep_path_size = 0x200;
+    // マップ選択/キャラ選択のフック/リプレイの一覧はこのオブジェクト上で動く
+    constexpr size_t rep_slot_count = 50; // rep_slot_size がいいのでは
+    constexpr size_t rep_path_size = 0x200; // 10進数で512
     struct MainMenu {
         Gap<0x10> gap_00;
         int32_t cursor;
         Gap<0x278> gap_14;
-        // リプレイ 1 本のパスを入れる 512 バイトのマスが 50 個
-        // 番号付きの 25 個を 0x426c9f が、名前付きの 25 個を 0x426d78 が書く
-        // ゲームが同じ形で読み戻しているのは 0x42695d
+        // リプレイのパスが入る 512 バイトのマスが 50 個
         std::array<std::array<char, rep_path_size>, rep_slot_count> rep_paths;
         Gap<0x627c> gap_668c;
-        // 50 個のうち、0x426b7a の決定がどれを選んだか
+        // どのリプレイスロットを選んだか
         uint32_t rep_selected;
         Gap<0x5278> gap_c90c;
-        // オプション画面で選んだ体力
-        PerSide<int32_t> health;
+        // オプション画面で選んだライフハンデ
+        PerSide<int32_t> round_life;
         Gap<0x969c> gap_11b8c;
+        //  Difficulty_Select(0x42a45b) | Story:2 / Extra:4 / Match:7
+        //  Chara_Select | Story:3 / Extra:5(0x4254a7) / Match:8(unknown)
+        //  Map_Select | Match:16(0x426334)
         int32_t screen_id;
         NON_COPYABLE(MainMenu);
     };
     static_assert(offsetof(MainMenu, cursor) == 0x10);
     static_assert(offsetof(MainMenu, rep_paths) == 0x28c);
     static_assert(offsetof(MainMenu, rep_selected) == 0xc908);
-    static_assert(offsetof(MainMenu, health) == 0x11b84);
+    static_assert(offsetof(MainMenu, round_life) == 0x11b84);
     static_assert(offsetof(MainMenu, screen_id) == 0x1b228);
 
-    // screen_id の値、キャラ選択の処理 0x4254a7 の中で読む
-    // ここへ届くのは Story（3）と Extra（5）の 2 つだけ
-    // Match のキャラ選択は別の関数で、その先のマップ選択は 16
+    // screen_id の値はキャラ選択処理の 0x4254a7 中に読むため、取りうる値は 3 / 5
+    // Extraの判別には5だとわかればよいので5に名前を振っている
     constexpr int32_t menu_screen_extra = 5;
 
     // ---- リプレイ ----
 
     // リプレイのヘッダ
-    // 全体は 0x1ec バイトあるが、使うのは「ステージごとのデータの場所」だけ（遊んでいないステージは 0 のまま）
-    // ★ここに書いてあるのは先頭の 0x48 バイトだけなので、この型の変数を作ったり丸ごとコピーしたりしてはいけない
-    //   ゲームのメモリに重ねて、stage_data を読み書きするだけ
-    // 場所: 2 か所にある
-    //       ReplaySaver の header の先と、保存の関数がスタックに置いたコピー（ebp - save_replay_header_slot）
-    //       どちらも同じ形なので構造体は 1 つ
+    // 全体は 0x1ec バイトあるが、ヘッダにあるステージごとのデータのみ(stage_data)読み書きする（遊んでいないステージは 0 のまま）
+    // 名前を付けたのは stage_data だけ、残りは Gap で埋めて全体の大きさを合わせている
     constexpr size_t replay_stage_slots = 10;
     struct ReplayHeader {
         Gap<0x20> gap_00;
         std::array<uint32_t, replay_stage_slots> stage_data;
+        Gap<0x1a4> gap_48;
         NON_COPYABLE(ReplayHeader);
     };
     static_assert(offsetof(ReplayHeader, stage_data) == 0x20);
+    static_assert(sizeof(ReplayHeader) == 0x1ec);
 
-    // リプレイを保存する関数 0x420c60 の this（使う所だけ）
-    // 場所: フックの中で edi からたどる、ReplayHeader とは別の物なのでポインタ（header）で指す
-    struct ReplaySaver {
+    // リプレイの記録・再生・保存を受け持つオブジェクト、保存する関数 0x420c60 の this
+    // 構造体のメンバーで名前を付けたのは header だけ、残りは Gap で埋めて全体の大きさを合わせている
+    // フックの中で edi からたどる必要があり、ReplayHeader とは別なのでポインタ（header）で指し示す
+    struct ReplayManager {
         Gap<0x08> gap_00;
         ReplayHeader* header;
-        NON_COPYABLE(ReplaySaver);
+        Gap<0x158> gap_0c;
+        NON_COPYABLE(ReplayManager);
     };
-    static_assert(offsetof(ReplaySaver, header) == 0x08);
+    static_assert(offsetof(ReplayManager, header) == 0x08);
+    static_assert(sizeof(ReplayManager) == 0x164);
 
     // ---- システム ----
 
-    // 音の管理の入口 0x43ee40 に入った時点のスタック（引数 3 つで ret 0xc）
-    // 場所: ゲームの物ではなくスタックの並び、フックの中で esp からたどる
-    struct SoundCallFrame {
+    // 音の管理の入口 0x43ee40 に入った時点のEspスタックをそのまま構造体にしている
+    // 内部処理的には引数 3 つで ret 0xc して返ってくる
+    // フックの esp からたどる
+    struct SoundCall {
         uintptr_t return_address;
-        std::array<uint32_t, 3> args;
-        // 引数の 1 つ上の語
-        // 0x42fd30 はフレームを作らないので、0x42fd30 から呼ばれたときは、ここが「0x42fd30 を呼んだ者」への戻り先になる
-        uintptr_t outer_return_address;
-        NON_COPYABLE(SoundCallFrame);
+        int32_t bgm_cmd;
+        int32_t bgm_id; // 鳴らさない時は0や別の値
+        const char* bgm_name; // char 型がある番地なので 1byte ではなく 4byte
+        // スタック上の引数の 1 つ上にあるもの
+        // 0x42fd30 は自身用の区画を作ってスタックを使わないため、0x42fd30 から呼ばれたときはここが「0x42fd30 を呼んだ命令」への戻り先になる
+        uintptr_t call_address;
+        NON_COPYABLE(SoundCall);
     };
-    static_assert(offsetof(SoundCallFrame, outer_return_address) == 0x10);
+    static_assert(offsetof(SoundCall, bgm_cmd) == 0x04);
+    static_assert(offsetof(SoundCall, bgm_id) == 0x08);
+    static_assert(offsetof(SoundCall, bgm_name) == 0x0c);
+    static_assert(offsetof(SoundCall, call_address) == 0x10);
 
 
     // ------------------------------------------------------------------------------------
@@ -630,7 +641,7 @@ namespace {
         // 同じまとまりの中で、難易度の 4 バイト手前にある
         // Story の初期化は 0x41b0ab でこれを読むが、読むのは「0x41b042 が確保して 0x4b3488 から 204 バイトをコピーしたもの」の方
         // だから 0x4b3534 は、その初期化が言う 0xac に当たる
-        constexpr GameVar<uint8_t> menu_life { 0x4b3534 };
+        constexpr GameVar<uint8_t> menu_lives { 0x4b3534 };
 
         // ---- システム ----
 
@@ -676,13 +687,13 @@ namespace {
         // stdcall で引数 2 つ
         // 番号を 0x4dc698 の sound_manager に積んで、その待ち行列を回す
         constexpr uintptr_t play_se = 0x422f17;
-        // 体力を削り切られたサイドに対して、ゲームが呼ぶもの
+        // ライフを削り切られたサイドに対して、ゲームが呼ぶもの
         // 自機の thiscall で引数なし
         constexpr uintptr_t player_die = 0x41e420;
     }
 
     // マップ選択とキャラ選択の決定が、画面を次へ渡す前に鳴らす音
-    // 練習メニューのフックは決定の処理のこの半分を肩代わりする
+    // 開始時メニューのフックは決定の処理のこの半分を肩代わりする
     // どちらの決定も同じ番号を頼む
     constexpr int32_t se_decide = 0x0a;
 
@@ -714,7 +725,7 @@ namespace {
         constexpr uintptr_t rank_lock = 0x41ac7f;
         constexpr uintptr_t disable_map_select = 0x424671;
         // 0x4254c8 の jne を無条件のジャンプに変えると、キャラが決まった後にゲーム自身が通る分岐へ入る
-        // カーソルも、Shift で届く体力の調整（0x4254ce）も止まる
+        // カーソルも、Shift で届くライフの調整（0x4254ce）も止まる
         // 決定とキャンセルのキーの判定は生きたまま
         constexpr uintptr_t disable_char_select = 0x4254c8;
         constexpr uintptr_t disable_mutex = 0x42d928;
@@ -726,8 +737,8 @@ namespace {
         // ---- 練習中だけ掛けるフック ----
         constexpr uintptr_t invincible = 0x41e8ec;
         constexpr uintptr_t invincible_skip = 0x41e8f1;
-        constexpr uintptr_t infinite_health = 0x41e5f9;
-        constexpr uintptr_t infinite_health_skip = 0x41e63c;
+        constexpr uintptr_t infinite_round_life = 0x41e5f9;
+        constexpr uintptr_t infinite_round_life_skip = 0x41e63c;
         constexpr uintptr_t cpu_attack_lock = 0x404f80;
         constexpr uintptr_t cpu_attack_lock_skip = 0x404fe1;
         constexpr uintptr_t o_lily = 0x41ad6c;
@@ -818,6 +829,10 @@ namespace {
     // 同じ関数が、ヘッダのコピーを置くフレームの場所（ebp - 0x218 から 0x1ec バイト）
     // コピーするのは 0x420ceb
     constexpr uintptr_t save_replay_header_slot = 0x218;
+    // 音の入口 0x43ee40 が、戻るときに自分で片づける引数のバイト数（ret 0xc）
+    // SoundCall の引数 3 つぶんと同じ
+    constexpr DWORD sound_entry_stack_args = 0x0c;
+    static_assert(offsetof(SoundCall, call_address) - offsetof(SoundCall, bgm_cmd) == sound_entry_stack_args);
 
     // 音の管理のただ 1 つの入口（site::sound_entry）が、どこへ戻るか
     // 戻り先を見れば、ゲームのどこが音を頼んだのかが分かる
@@ -839,7 +854,7 @@ namespace {
     // stack_args は、その関数が自分で片づける引数のバイト数（「ret 4」なら 4）
     void ReturnFromFunction(CONTEXT& context, DWORD stack_args = 0)
     {
-        context.Eip = PopHelper32(&context);
+        context.Eip = PopHelper(&context);
         context.Esp += stack_args;
     }
 
@@ -847,7 +862,7 @@ namespace {
     // ゲームの情報
     //
     // ゲームが自分で選ぶ値を、同じ計算で出す
-    // ここにあるものは、練習メニューの設定（thPracParam）も通しの状態（thRun）も読まない
+    // ここにあるものは、開始時メニューの設定（thPracParam）も通しの状態（thRun）も読まない
     // ------------------------------------------------------------------------------------
 
     // ---- キャラ ----
@@ -884,7 +899,7 @@ namespace {
 
     // 値を、上の範囲に収めたものを返す
     // ランクにも、その上限にも使う
-    // ゲームのメモリへ書く値は、練習メニューから来たものも、リプレイの JSON から来たものも、花映塚ツールの欄に打ち込まれたものも、これを通す
+    // ゲームのメモリへ書く値は、開始時メニューから来たものも、リプレイの JSON から来たものも、練習時メニューの欄に打ち込まれたものも、これを通す
     constexpr int32_t RankInRange(int32_t rank) noexcept
     {
         return std::clamp(rank, rank_floor, rank_ceiling);
@@ -1059,7 +1074,7 @@ namespace {
     // ------------------------------------------------------------------------------------
     // 設定と状態
     //
-    // 練習メニューが決めた値（thPracParam）と、通しをまたいで覚えておく状態（thRun）
+    // 開始時メニューが決めた値（thPracParam）と、通しをまたいで覚えておく状態（thRun）
     // ------------------------------------------------------------------------------------
 
     // メニューが触らなかった項目の印は 2 種類ある
@@ -1079,12 +1094,12 @@ namespace {
         return value > absent;
     }
     // thPracParam.mode の値
-    // 0 は「練習メニューを使わない」で、一覧の 1 番目
+    // 0 は「開始時メニューを使わない」で、一覧の 1 番目
     constexpr int32_t practice_off = 0;
 
     // THPracParam のうち、1P と 2P で同じ形をしている部分
     struct SideParam {
-        int32_t hp = untouched;
+        int32_t round_life = untouched;
         int32_t gauge = absent;
         int32_t card_lv = untouched;
         int32_t boss_lv = untouched;
@@ -1119,7 +1134,7 @@ namespace {
         {
             *this = THPracParam {};
         }
-        // 練習メニューを使う通しか
+        // 開始時メニューを使う通しか
         bool IsPractice() const
         {
             return mode != practice_off;
@@ -1232,10 +1247,10 @@ namespace {
     // retrying は、PracticeRetry の中で立って下りる
     // stage_intro と pause_skipped は、次の会話と次のポーズが必ず書き直す
     struct RunState {
-        // 練習メニューで決定した（またはパラメータ付きのリプレイを始めた）ので、次のゲームの初期化で thPracParam を当てる
+        // 開始時メニューで決定した（またはパラメータ付きのリプレイを始めた）ので、次のゲームの初期化で thPracParam を当てる
         // 初期化が使い切って false に戻すので、その次の普通の通しやタイトルのデモには響かない
         bool armed = false;
-        // 練習メニューから出た通しが組み立てられてから、ゲーム場面が片づけられるまで true
+        // 開始時メニューから出た通しが組み立てられてから、ゲーム場面が片づけられるまで true
         // thPracParam.mode は通しより長く残るので、これが無いと会話スキップがタイトルのデモや次の普通の通しにも掛かってしまう
         bool practice = false;
         // リトライの間だけ true
@@ -1256,7 +1271,7 @@ namespace {
         // リトライはポーズメニューから正規の出口を通らずに出るので、ポーズへの返事を自分でする必要がある
         // 飛ばされたポーズに返事をすると、再開するものが無いのに再開を頼むことになる
         bool pause_skipped = false;
-        // 花映塚ツールのウィンドウを開けてよいか
+        // 練習時メニューのウィンドウを開けてよいか
         // Match の初期化のたびに決め直すので、自分の通しより長くは残らない
         bool tools_allowed = false;
         // Backspace メニューを開けてよいか
@@ -1264,7 +1279,7 @@ namespace {
     };
     RunState thRun;
 
-    // 練習メニューの設定を、これから組み立てられる通しに当てるか
+    // 開始時メニューの設定を、これから組み立てられる通しに当てるか
     bool ShouldApplyParam()
     {
         return thRun.armed && thPracParam.IsPractice();
@@ -1378,8 +1393,8 @@ namespace {
 
     void WritePlayer(Player& player, const SideParam& param)
     {
-        if (param.hp != untouched)
-            player.health = param.hp;
+        if (param.round_life != untouched)
+            player.round_life = param.round_life;
         // 触らなかったゲージはそのままにする
         // Extra は満タンのゲージを配り、それに頼っているので、むやみに上書きする方が害が大きい
         if (IsPresent(param.gauge))
@@ -1447,11 +1462,11 @@ namespace {
         bool boss = true;
     };
 
-    // 2 つのウィンドウ（花映塚ツール、Backspace メニュー）が書き、フックが読むスイッチ
+    // 2 つのウィンドウ（練習時メニュー、Backspace メニュー）が書き、フックが読むスイッチ
     // 置き場所を 1 つにしてあるので、2 つのウィンドウが食い違うことは無い
     struct Switches {
         PerSide<bool> invincible {};
-        PerSide<bool> infinite_health {};
+        PerSide<bool> infinite_round_life {};
         PerSide<bool> charge_lock {};
         PerSide<bool> cpu_attack_lock {};
         bool rank_lock = false;
@@ -1475,20 +1490,20 @@ namespace {
     PATCH_ST(th09_ranklock, site::rank_lock, "EB");
 
     // ------------------------------------------------------------------------------------
-    // 花映塚ツールのウィンドウの中身
+    // 練習時メニューのウィンドウの中身
     // ------------------------------------------------------------------------------------
 
     constexpr float frames_per_second = 60.0f;
     // 「-」「+」で動かす幅
-    // RoundDown / RoundUp が long で受け取るので、long で持つ
+    // RoundDown / RoundUp は 2 つの引数が同じ型でなければならない（template の T が 1 つ）ので、動かす値と同じ long で持つ
     constexpr long gauge_step = charge_level_step;
 
     // 即死
-    // 体力を 0 にしてから、ゲーム自身の「やられた」処理を呼ぶ
+    // ライフを 0 にしてから、ゲーム自身の「やられた」処理を呼ぶ
     // その処理が溜め量とゲージに触るので、呼ぶ前に控えて 0 にし、呼んだ後に戻す
     void InstantDeath(Player& player)
     {
-        player.health = 0;
+        player.round_life = 0;
         const float charge = player.charge;
         const float gauge = player.gauge;
         player.charge = 0.0f;
@@ -1526,15 +1541,15 @@ namespace {
         ImGui::PopID();
     }
 
-    void ShowHealth(PerSide<Player*> players)
+    void ShowRoundLife(PerSide<Player*> players)
     {
         ImGui::PushID(TH_HEALTH);
         ImGui::TextUnformatted(S(TH_HEALTH));
         for (const size_t side : both_sides) {
             ImGui::PushID(side_label[side]);
-            ImGui::SliderInt("", &players[side]->health, health_min, health_max, S(side_format_int[side]));
+            ImGui::SliderInt("", &players[side]->round_life, round_life_min, round_life_max, S(side_format_int[side]));
             ImGui::SameLine();
-            ImGui::Checkbox(S(TH09_LOCK), &thSwitches.infinite_health[side]);
+            ImGui::Checkbox(S(TH09_LOCK), &thSwitches.infinite_round_life[side]);
             ImGui::PopID();
         }
         ImGui::PopID();
@@ -1678,7 +1693,7 @@ namespace {
     void ShowCpuTimers(size_t side, const Player& player)
     {
         const CpuTimerRow& row = game::cpu_timers[*game::cpu_level[side]];
-        const size_t column = HealthColumn(player.health);
+        const size_t column = RoundLifeColumn(player.round_life);
 
         ImGui::PushID(side_label[side]);
         ImGui::Text("%s  ", S(side_label[side]));
@@ -1803,7 +1818,7 @@ namespace {
             const bool any_cpu = IsCpu(p1) || IsCpu(p2);
 
             ShowInvincibility(players);
-            ShowHealth(players);
+            ShowRoundLife(players);
             ShowChargeGauges(players);
             if (any_cpu)
                 ShowCpuNextCharge(players);
@@ -1860,9 +1875,9 @@ namespace {
             if (IsOn(thSwitches.invincible, GameRef<Player>(pCtx->Esi).side))
                 pCtx->Eip = site::invincible_skip;
         })
-        EHOOK_DY(th09_infhealth, site::infinite_health, 3, {
-            if (IsOn(thSwitches.infinite_health, GameRef<Player>(pCtx->Esi).side))
-                pCtx->Eip = site::infinite_health_skip;
+        EHOOK_DY(th09_infhealth, site::infinite_round_life, 3, {
+            if (IsOn(thSwitches.infinite_round_life, GameRef<Player>(pCtx->Esi).side))
+                pCtx->Eip = site::infinite_round_life_skip;
         })
         // ここの esi は自機ではなく、自機に埋め込まれた CPU のオブジェクト
         EHOOK_DY(th09_cpu_lock_attack, site::cpu_attack_lock, 6, {
@@ -2021,7 +2036,7 @@ namespace {
         return true;
     }
 
-    // 花映塚ツールのウィンドウは、「CPU が次に撃つチャージ攻撃」のスライダーと、「ゲームに自分で選ばせない」固定とを組にしている
+    // 練習時メニューのウィンドウは、「CPU が次に撃つチャージ攻撃」のスライダーと、「ゲームに自分で選ばせない」固定とを組にしている
     // この行は 1 行でその両方をする
     // 止まった所のレベルが書かれ、最後の 1 押しで選ぶ権利をゲームに返す
     // Story と Extra で CPU になるのは相手だけなので、書く先はそのサイドになる
@@ -2057,7 +2072,7 @@ namespace {
         return true;
     }
 
-    // Story と Extra が、花映塚ツールのウィンドウの代わりにもらうもの
+    // Story と Extra が、練習時メニューのウィンドウの代わりにもらうもの
     // ここのスイッチはどれも、ゲームがするはずだった被弾・ダメージ・チャージを取り去る
     // だからリプレイが覚えている入力は、もう同じ通しには行き着かない
     // 永続 BGM だけは例外で、音にしか触らない
@@ -2076,7 +2091,7 @@ namespace {
     private:
         void OnContentUpdate() override
         {
-            // 練習中だけ掛けるフックは、練習メニューを通らなかった通しでは外れている
+            // 練習中だけ掛けるフックは、開始時メニューを通らなかった通しでは外れている
             // どれかのスイッチを入れたら、ここで掛ける
             // フックはどれも自分のスイッチを読み、切れている間は何もしないので、掛けるだけなら通しは変わらない
             //
@@ -2084,7 +2099,7 @@ namespace {
             // 「||」で書くと、左が true になった所で右の行が呼ばれなくなり、その行が描かれなくなる
             bool touched = false;
             touched |= SideRow(key_f1, TH_MUTEKI, thSwitches.invincible);
-            touched |= SideRow(key_f2, TH09_INF_HEALTH, thSwitches.infinite_health);
+            touched |= SideRow(key_f2, TH09_INF_HEALTH, thSwitches.infinite_round_life);
             touched |= SideRow(key_f3, TH09_INF_GAUGE, thSwitches.charge_lock);
             touched |= CpuChargeRow(key_f4);
             if (touched)
@@ -2092,7 +2107,7 @@ namespace {
 
             PlainRow(key_f5, TH_EL_BGM, thSwitches.everlasting_bgm);
 
-            // Match には、前からあった花映塚ツールのウィンドウを、1 段奥に残してある
+            // Match には、前からあった練習時メニューのウィンドウを、1 段奥に残してある
             // Story と Extra には出さない
             // 得点の付く通しがもらうのは、このメニューだけ
             TH09Tools& tools = TH09Tools::singleton();
@@ -2103,7 +2118,7 @@ namespace {
 
             if (!tools_moved)
                 return;
-            // 花映塚ツールのウィンドウは画面の半分を覆うので、2 つを同時には出さない
+            // 練習時メニューのウィンドウは画面の半分を覆うので、2 つを同時には出さない
             Close();
             if (tools_open)
                 tools.Open();
@@ -2113,16 +2128,16 @@ namespace {
     };
 
     // ------------------------------------------------------------------------------------
-    // 練習メニュー
+    // 開始時メニュー
     // ------------------------------------------------------------------------------------
 
-    // 練習メニューが「そのままにしておける」項目は、それぞれ動かされたかどうかを覚える
+    // 開始時メニューが「そのままにしておける」項目は、それぞれ動かされたかどうかを覚える
     // 動かされなかった項目について、FillParam が PracticeGameSet へ「触っていない」を渡すため
     struct Touched {
-        bool life = false;
+        bool lives = false;
         bool score = false;
         bool lily = false;
-        PerSide<bool> hp {};
+        PerSide<bool> round_life {};
         PerSide<bool> gauge {};
         PerSide<bool> card_lv {};
         PerSide<bool> boss_lv {};
@@ -2136,10 +2151,10 @@ namespace {
     // 表示のためだけに読む
     struct Defaults {
         int32_t round = 0;
-        int32_t life = 0;
+        int32_t lives = 0;
         int32_t score = 0;
         int32_t lily = 0;
-        PerSide<int32_t> hp {};
+        PerSide<int32_t> round_life {};
         int32_t gauge = 0;
         int32_t card_lv = 0;
         int32_t rank = 0;
@@ -2221,17 +2236,17 @@ namespace {
         SINGLETON(THGuiPrac);
 
     public:
-        // menu_hp は、オプション画面で選んだ体力
+        // menu_round_life は、オプション画面で選んだライフ
         // ゲームがこれを 0x4a8108 へコピーするのは、キャラ選択の 0x42578f とマップ選択の 0x4264ad で、どちらもこれを呼ぶフックより後
         // だから、メニューのオブジェクトから直接読んだものをもらう
-        void OnOpen(GameMode game_mode, const PerSide<int32_t>& menu_hp, int32_t character)
+        void OnOpen(GameMode game_mode, const PerSide<int32_t>& menu_round_life, int32_t character)
         {
             thPracParam.Reset();
 
             mCharacter = character;
             mGameMode = game_mode;
             mDifficulty = DifficultyFromIndex(*game::menu_difficulty);
-            mMenuHp = menu_hp;
+            mMenuRoundLife = menu_round_life;
             SetModeDefaults();
             // Match はメニューが出ている間これを持ち続ける
             // Story と Extra は、ステージかラウンドが動くたびに SyncRank が渡し直す
@@ -2263,13 +2278,13 @@ namespace {
             thPracParam.rival = SelectedRival();
             // 触っていない項目は「触っていない」の印を渡し、ゲームが配る値を残させる
             // これが効くのは Extra
-            // Extra は体力 1・満タンのゲージで始まり、そこへ
+            // Extra はライフ 1・満タンのゲージで始まり、そこへ
             // Story の既定値を上書きすると壊れる
-            thPracParam.life = mTouched.life ? *mLife : absent;
+            thPracParam.life = mTouched.lives ? *mLives : absent;
             thPracParam.score = mTouched.score ? *mScore : untouched;
             thPracParam.lily = mTouched.lily ? *mLily : untouched;
-            thPracParam.hp_p1 = mTouched.hp[p1] ? *mHp[p1] : untouched;
-            thPracParam.hp_p2 = mTouched.hp[p2] ? *mHp[p2] : untouched;
+            thPracParam.hp_p1 = mTouched.round_life[p1] ? *mRoundLife[p1] : untouched;
+            thPracParam.hp_p2 = mTouched.round_life[p2] ? *mRoundLife[p2] : untouched;
             thPracParam.gauge_p1 = mTouched.gauge[p1] ? *mGauge[p1] : absent;
             thPracParam.gauge_p2 = mTouched.gauge[p2] ? *mGauge[p2] : absent;
             thPracParam.card_lv_p1 = mTouched.card_lv[p1] ? *mCardLv[p1] : untouched;
@@ -2298,12 +2313,12 @@ namespace {
             *mRival = 0;
             mRound.SetBound(1, is_match ? match_rounds : story_rounds);
             SetWidget(mRound, mDefault.round);
-            SetWidget(mLife, mDefault.life);
+            SetWidget(mLives, mDefault.lives);
             mTouched = {};
             SetWidget(mScore, mDefault.score);
             SetWidget(mLily, mDefault.lily);
             for (const size_t side : both_sides)
-                SetWidget(mHp[side], mDefault.hp[side]);
+                SetWidget(mRoundLife[side], mDefault.round_life[side]);
             SetBoth(mGauge, mDefault.gauge);
             SetBoth(mCpuLv, mDefault.cpu_lv);
             // カードとボスの 2 組は、両サイドとも、ランクの表が配る 1 つのカードレベルで始まる
@@ -2336,7 +2351,7 @@ namespace {
                 mDefault.cpu_lv = game::match_cpu_level[DifficultyToIndex(mDifficulty)];
                 return;
             }
-            mDefault.cpu_lv = StoryCpuLevel(*mStage, mDifficulty, RoundsDone(*mRound), *mLife > 0);
+            mDefault.cpu_lv = StoryCpuLevel(*mStage, mDifficulty, RoundsDone(*mRound), *mLives > 0);
         }
         void SetRankDefaults(const RankValues& r)
         {
@@ -2358,7 +2373,7 @@ namespace {
         void SetModeDefaults()
         {
             constexpr int32_t story_bonus_lives = 2;
-            constexpr int32_t extra_health = 1;
+            constexpr int32_t extra_round_life = 1;
             constexpr int32_t extra_gauge = gauge_max;
             constexpr int32_t normal_gauge = 100;
 
@@ -2372,13 +2387,13 @@ namespace {
             // 0x41b0ab がオプション画面の数を読み、0x48ef5c にある 2 を足す
             // ほかのモードには 0x41b0c0 が 0 を渡す
             if (mode == GameMode::story)
-                mDefault.life = *game::menu_life + story_bonus_lives;
+                mDefault.lives = *game::menu_lives + story_bonus_lives;
             if (mode == GameMode::extra) {
                 // Extra が始まる値（0x41ed81 と 0x41ed8b から）
-                mDefault.hp = { extra_health, extra_health };
+                mDefault.round_life = { extra_round_life, extra_round_life };
                 mDefault.gauge = extra_gauge;
             } else {
-                mDefault.hp = mMenuHp;
+                mDefault.round_life = mMenuRoundLife;
                 // ゲーム自身が配るゲージ（0x41ef72 から）
                 mDefault.gauge = normal_gauge;
             }
@@ -2392,9 +2407,9 @@ namespace {
             // 通しがどのモードに属するかも一緒に動きうる
             // 動けば、始まりの値もすべて動く
             SetModeDefaults();
-            SetWidget(mLife, mDefault.life);
+            SetWidget(mLives, mDefault.lives);
             for (const size_t side : both_sides)
-                SetWidget(mHp[side], mDefault.hp[side]);
+                SetWidget(mRoundLife[side], mDefault.round_life[side]);
             SetBoth(mGauge, mDefault.gauge);
 
             const RankValues r = CalcRank(EffectiveMode(), *mStage, mDifficulty, RoundsDone(*mRound));
@@ -2453,7 +2468,7 @@ namespace {
         void ApplyLocale()
         {
             SetTitle(S(TH_MENU));
-            // 大きさは、1 人用の作品が練習メニューに与えているくらい
+            // 大きさは、1 人用の作品が開始時メニューに与えているくらい
             // それに、どの行の横にも出す「既定」の場所を足した（1 人用の作品には無い）
             // 行が部品に使わなかった幅に、ラベルと既定が入る
             // どれだけ空けるかは、その言語がこの組をどれだけ長く書くかで決まる
@@ -2498,8 +2513,8 @@ namespace {
             warp_changed |= mRound();
             ShowDefault(mDefault.round);
             if (!is_match) {
-                mTouched.life |= mLife();
-                ShowDefault(mDefault.life);
+                mTouched.lives |= mLives();
+                ShowDefault(mDefault.lives);
                 mTouched.score |= DragMoved(mScore);
                 mScore.RoundDown(score_unit);
                 ShowDefault(mDefault.score);
@@ -2530,7 +2545,7 @@ namespace {
         {
             const PerSide<int32_t> gauge { mDefault.gauge, mDefault.gauge };
             const PerSide<int32_t> card_lv { mDefault.card_lv, mDefault.card_lv };
-            ShowSidePair(TH_HEALTH, mHp, mTouched.hp, mDefault.hp);
+            ShowSidePair(TH_HEALTH, mRoundLife, mTouched.round_life, mDefault.round_life);
             ShowSidePair(TH09_CHARGE_GAUGE, mGauge, mTouched.gauge, gauge);
             ShowSidePair(TH09_LV_RANK, mCardLv, mTouched.card_lv, card_lv);
             ShowSidePair(TH09_BOSS_RANK, mBossLv, mTouched.boss_lv, card_lv);
@@ -2590,13 +2605,13 @@ namespace {
         IntSlider mRound { TH09_ROUND, 1, int { story_rounds } };
         // 0 は Extra と Match が始まる値
         // 7 は、エクステンドの 0x41aa0f が比べる上限
-        IntSlider mLife { TH_LIFE, 0, 7 };
+        IntSlider mLives { TH_LIFE, 0, 7 };
         ScoreDrag mScore { TH_SCORE, 0, 9999999990, 10, 100000000 };
         IntSlider mRank { TH09_RANK, int { rank_floor }, int { rank_ceiling } };
         IntDrag mLily { TH09_LILY_TIMER, 0, 19999, 1, 1000 };
         // 組の名前は上の見出しが言うので、行が持つのはプレイヤーの番号だけ
-        PerSide<IntSlider> mHp { { { TH09_P1, int { health_min }, int { health_max } },
-            { TH09_P2, int { health_min }, int { health_max } } } };
+        PerSide<IntSlider> mRoundLife { { { TH09_P1, int { round_life_min }, int { round_life_max } },
+            { TH09_P2, int { round_life_min }, int { round_life_max } } } };
         PerSide<IntSlider> mGauge { { { TH09_P1, 0, int { gauge_max }, 1, int { charge_level_step } },
             { TH09_P2, 0, int { gauge_max }, 1, int { charge_level_step } } } };
         PerSide<IntSlider> mCardLv { { { TH09_P1, int { level_min }, int { level_max } },
@@ -2613,9 +2628,9 @@ namespace {
 
         Touched mTouched {};
         Defaults mDefault {};
-        // メニューが開いたときにキャラ選択が持っていた体力
-        // Story と Match の通しは、ここから体力をもらう
-        PerSide<int32_t> mMenuHp { 1, 1 };
+        // メニューが開いたときにキャラ選択が持っていたライフ
+        // Story と Match の通しは、ここからライフをもらう
+        PerSide<int32_t> mMenuRoundLife { 1, 1 };
         int32_t mCharacter = no_character;
         // 相手の一覧
         // mRivalIds は相手の番号（「ランダム」は absent）で、mRivalItems は同じ順の名前に、終わりの印を足したもの
@@ -2682,7 +2697,7 @@ namespace {
             case RepMenuEvent::started:
                 if (mRepParam) {
                     thPracParam = *mRepParam;
-                    // リプレイが録られたときの設定は、練習メニューが頼むはずだった設定そのもの
+                    // リプレイが録られたときの設定は、開始時メニューが頼むはずだった設定そのもの
                     // だから、これから組み立てられる通しを、メニューの決定と同じように「当てる」状態にする
                     // このファイルでパラメータを読む所はどこも、先に armed をチェックする
                     thRun.armed = true;
@@ -2936,12 +2951,12 @@ namespace {
     // ------------------------------------------------------------------------------------
 
     // マップ選択とキャラ選択を止めるパッチ
-    // 練習メニューが出ている間、ゲームの側の選択を止めておく（下の PracticeMenuConfirm と PracticeMenuCancel の select_lock）
+    // 開始時メニューが出ている間、ゲームの側の選択を止めておく（下の PracticeMenuConfirm と PracticeMenuCancel の select_lock）
     PATCH_ST(th09_disable_map_select, site::disable_map_select, "C20400");
     PATCH_ST(th09_disable_char_select, site::disable_char_select, "90E9");
 
     // マップ選択（Match）とキャラ選択（Story ・Extra）の「決定」
-    // 1 回目の決定は練習メニューを開くだけで、ゲームの決定は飛ばす
+    // 1 回目の決定は開始時メニューを開くだけで、ゲームの決定は飛ばす
     // そのとき true を返す
     // 2 回目の決定は設定を取り込み、ゲームの決定をそのまま通す
     // select_lock は、メニューが出ている間、ゲーム側の選択を止めておくパッチ
@@ -2957,13 +2972,13 @@ namespace {
         }
         PlayDecideSound();
         select_lock.Enable();
-        prac.OnOpen(mode, menu.health, character);
+        prac.OnOpen(mode, menu.round_life, character);
         prac.Open();
         return true;
     }
 
     // 同じ 2 つの画面の「キャンセル」
-    // 練習メニューが出ていればそれを閉じるだけにして、ゲームのキャンセルは飛ばす
+    // 開始時メニューが出ていればそれを閉じるだけにして、ゲームのキャンセルは飛ばす
     // そのとき true を返す
     bool PracticeMenuCancel(HookCtx& select_lock)
     {
@@ -2977,7 +2992,7 @@ namespace {
     }
 
     // 永続 BGM が握りつぶす頼みかどうか
-    bool IsHeldBgmRequest(const SoundCallFrame& frame)
+    bool IsHeldBgmRequest(const SoundCall& frame)
     {
         switch (frame.return_address) {
         case bgm_return::stop_swap:
@@ -2987,7 +3002,7 @@ namespace {
         case bgm_return::stop:
         case bgm_return::stop_keep:
             // 0x42fd30 は 9 か所から呼ばれるが、握るのはメッセージのスクリプトからの分だけ
-            return frame.outer_return_address == bgm_return::stop_from_script;
+            return frame.call_address == bgm_return::stop_from_script;
         default:
             // 「再開」はここに入る
             // わざと通している
@@ -3012,7 +3027,7 @@ namespace {
     // そのとき呼び出し元は、頼みを捨てて関数から戻らせる
     // リプレイの再生中も、スイッチが入っていれば握る
     // このスイッチを持つほかの作品の多く（TH08、TH10 から TH18、TH20）は再生中だけ消すが、TH09 では仕様の単純化のため分けない
-    bool EverlastingBgmHolds(const SoundCallFrame& frame)
+    bool EverlastingBgmHolds(const SoundCall& frame)
     {
         return thSwitches.everlasting_bgm && IsHeldBgmRequest(frame);
     }
@@ -3020,7 +3035,7 @@ namespace {
     // ポーズのたびに、そのポーズを永続 BGM が飛ばすのかを thRun.pause_skipped に記録する
     // 握るかどうかに関係なく、毎回記録する
     // リトライが知りたいのは「このポーズは取られたのか」で、スイッチはポーズメニューが出た後からでも入れられるから
-    void RecordPauseSkipped(const SoundCallFrame& frame)
+    void RecordPauseSkipped(const SoundCall& frame)
     {
         if (frame.return_address == bgm_return::pause)
             thRun.pause_skipped = thSwitches.everlasting_bgm;
@@ -3039,7 +3054,7 @@ namespace {
             return;
 
         // Match の「再戦」は、マップ選択を通らずに同じ試合を組み直す
-        // 練習メニューから出た通しの再戦なら、次の初期化で同じ設定をもう一度当てる
+        // 開始時メニューから出た通しの再戦なら、次の初期化で同じ設定をもう一度当てる
         // それを、ここで覚えておく
         // 初期化が走る頃には、scene_left_by はもう読めない（組み直しを頼んだ直後に、0x43133a が上書きする）
         thRun.rematch = thRun.practice && *game::mode == GameMode::match
@@ -3061,7 +3076,7 @@ namespace {
         thSwitches = {};
     }
 
-    // 花映塚ツールのウィンドウを、プレイヤーがいないサイドの半分に置く
+    // 練習時メニューのウィンドウを、プレイヤーがいないサイドの半分に置く
     void PlaceToolsWindow(TH09Tools& tools)
     {
         tools.SetSizeRel(0.5f, 1.0f);
@@ -3076,10 +3091,10 @@ namespace {
     // Match の初期化の終わり
     void THGameInit()
     {
-        // 設定を当てるのは、練習メニューで決定した直後の通し（armed）と、その再戦（rematch）
+        // 設定を当てるのは、開始時メニューで決定した直後の通し（armed）と、その再戦（rematch）
         const bool apply = (thRun.armed || thRun.rematch) && thPracParam.IsPractice();
         TH09Tools& tools = TH09Tools::singleton();
-        // 花映塚ツールのウィンドウは Match だけで開ける
+        // 練習時メニューのウィンドウは Match だけで開ける
         // Story と Extra は得点の付く通しなので、使えるのは Backspace メニューだけにしている
         // これは初期化のたびに決め直す
         // そうしないと、前の Match で開けたウィンドウが、次の通しでも開けたままになる
@@ -3132,7 +3147,7 @@ namespace {
         THOverlay& overlay = THOverlay::singleton();
         THGuiPrac& prac = THGuiPrac::singleton();
         // Backspace は、どのモードでもメニューを出す
-        // Match がその中から行ける花映塚ツールのウィンドウも、同じキーで閉じる
+        // Match がその中から行ける練習時メニューのウィンドウも、同じキーで閉じる
         // だから 1 回押せば、画面はいつも元に戻る
         if (thRun.overlay_allowed && Gui::GetChordPressed(hotkeys.backspace_menu)) {
             if (tools.IsOpen() || overlay.IsOpen()) {
@@ -3147,7 +3162,7 @@ namespace {
         prac.Update();
         THGuiRep::singleton().Update();
 
-        // 数はゲーム自身のものなので、通しが練習メニューから出たかどうかに関係なく、そこにある
+        // 数はゲーム自身のものなので、通しが開始時メニューから出たかどうかに関係なく、そこにある
         // Match はわざと外した
         // 出せるのは「落としたラウンドの数」だけで、それはゲームがもう描いている花の列だから
         const ScoreBundle* const bundle = *game::p1_score_bundle;
@@ -3160,7 +3175,7 @@ namespace {
         GameGuiEnd(adv_opt_open || tools.IsOpen() || prac.IsOpen());
     }
 
-    // 練習メニューで選んだ相手を、ゲームの抽選に引かせる
+    // 開始時メニューで選んだ相手を、ゲームの抽選に引かせる
     //
     // 0x415910 が引くのは、相手だけではなく行まるごと
     // 0x415b88 がそこから場所を、0x415b96 がキャラを取り、0x415bb7 が行そのものを 0x4a7e80 に残す
@@ -3183,7 +3198,7 @@ namespace {
     }
 
     // ステージの始まりの会話を飛ばすか
-    // 飛ばすのは、練習メニューから出た通しだけ
+    // 飛ばすのは、開始時メニューから出た通しだけ
     bool SkipStageIntro()
     {
         return thRun.practice && thRun.stage_intro;
@@ -3261,7 +3276,7 @@ namespace {
         // 0x4208d5 から 0x4208f5 が、これから始めるステージより前のすべての i について [replay + 0x48 + 4i] を見る
         // ここではそのどれもが 0 で、0x4208e6 はそれを通して 1 バイトを読む
         // ファイルは何も壊れていない
-        // ゲームが「通しの途中から始まるリプレイ」を渡されたことが無いだけで、それを作れるのは練習メニューだけ
+        // ゲームが「通しの途中から始まるリプレイ」を渡されたことが無いだけで、それを作れるのは開始時メニューだけ
         //
         // 遊んでいないステージでは誰にも会っていないので、その要素を飛ばす
         // 残るのは、ループ自身の後始末から印付けを抜いたもの: 0x4208ea が要素を 1 つ進め、0x4208ed が数を 1 つ減らし、0x4208f5 が、残りがある間もう 1 周する
@@ -3308,7 +3323,7 @@ namespace {
         // 残りの 2 つは、描いて tick を終える塊の中にある同じ bit
         // どれも [msg + 0x1d6c]（「ここは飛ばしてよい」の旗）の後ろにあるので、ゲームが飛ばさせない区間は、ここでも飛ばさない
         //
-        // これをするのは、練習メニューから出た通しだけ
+        // これをするのは、開始時メニューから出た通しだけ
         EHOOK_DY(th09_skip_dialogue_due_1, site::dialogue_due_1, 2, {
             if (SkipStageIntro())
                 pCtx->Eax = 1;
@@ -3349,13 +3364,13 @@ namespace {
             thRun.stage_intro = false;
         })
         EHOOK_DY(th09_everlasting_bgm, site::sound_entry, 1, {
-            const SoundCallFrame& frame = GameRef<const SoundCallFrame>(pCtx->Esp);
+            const SoundCall& frame = GameRef<const SoundCall>(pCtx->Esp);
             RecordPauseSkipped(frame);
             if (!EverlastingBgmHolds(frame))
                 return;
             // 頼みを捨てて、0 を返して戻る
             // 引数 3 つは、この関数が自分で片づける決まり
-            ReturnFromFunction(*pCtx, sizeof(frame.args));
+            ReturnFromFunction(*pCtx, sound_entry_stack_args);
             pCtx->Eax = 0;
         })
         EHOOK_DY(th09_game_end, site::game_end, 1, {
@@ -3399,7 +3414,7 @@ namespace {
         thPracParam.Reset();
     }
 
-    // TH09Init が起動時に 1 回掛け、外さない
+    // TH09InitReal が起動時に 1 回掛け、外さない
     // 中の 2 つ（th09_gui_init_1 / 2）だけは、1 回走ったら self->Disable() で自分を外す
     // 残りの 2 つ（多重起動の検査を飛ばすパッチと、リプレイ保存の直し）は、ゲームが終わるまで効いている
     // ※ InitHook のフックの並び（HookCtx の配列）を定義
@@ -3431,7 +3446,7 @@ namespace {
         // 余裕が増えるだけなので、十分に長い試合なら同じことが起きる
         // 原因の側を直したので、そちらは外した
         EHOOK_DY(th09_replay_save_estimate_fix, site::replay_save_estimate, 5, {
-            const ReplayHeader* const header = GameRef<ReplaySaver>(pCtx->Edi).header;
+            const ReplayHeader* const header = GameRef<ReplayManager>(pCtx->Edi).header;
             if (!header)
                 return;
             GameRef<ReplayHeader>(pCtx->Ebp - save_replay_header_slot).stage_data = header->stage_data;
@@ -3440,8 +3455,7 @@ namespace {
 } // 無名の名前空間
 } // namespace TH09
 
-void TH09Init()
+void TH09InitReal()
 {
     EnableAllHooks(TH09::THInitHook);
-}
 }
